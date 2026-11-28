@@ -10,7 +10,7 @@
 
 입력창 위 밴드(`AbovePrompt`)에 상태 표시줄을 그리는 mod입니다. 표시 내용은 다음과 같습니다.
 
-- 첫 줄: 모델 이모지와 모델명(예: Sonnet 5.5), effort, 폴더, git 브랜치(변경 파일 수 `*3`, 올릴 커밋 `↑1`, 받을 커밋 `↓2`는 0이 아닐 때만), 그리고 흐리게 계정 이메일과 구독 종류
+- 첫 줄: 모델 이모지와 모델명(예: Sonnet 5.5), effort, 폴더, git 브랜치(변경 파일 수 `*3`, 올릴 커밋 `push 1`, 받을 커밋 `pull 2`는 0이 아닐 때만), 그리고 흐리게 계정 이메일과 구독 종류
 - 둘째~넷째 줄: Context(자동 압축을 설정했다면 압축 기준 %도 함께, "⚠ 컴팩트 임박" 경고는 압축 기준보다 10%p 앞에서, 설정이 없으면 90%부터), 5시간 한도, 7일 한도(사용률이 기간 경과율보다 20%p 이상 앞서면 "⚠ 빠름")를 한 줄에 하나씩, 라벨·막대·%·부가 정보가 세로로 맞게 표시(막대 색이 반 칸 단위로 부드럽게 이어지고, % 숫자는 90% 이상이면 빨강)
 - 테두리: 평소에는 파란색, 작업 중(서브에이전트가 일하는 동안 포함)에는 파랑과 보라가 시계 방향으로 흐르며, 응답이 끝난 뒤 3초 동안 유지
 - 마지막 줄: CPU·RAM 막대(10초마다 갱신), 비용, 세션 경과 시간
@@ -610,8 +610,8 @@ export const register: Register = on => {
           <Text>📁 {snap.dir}</Text>
           {snap.branch ? <Text color="#2bbf6a"> │ 🌿 {snap.branch}</Text> : null}
           {snap.dirty > 0 ? <Text color="#e6b83e">{` *${snap.dirty}`}</Text> : null}
-          {snap.ahead > 0 ? <Text color="#4fc3d9">{` ↑${snap.ahead}`}</Text> : null}
-          {snap.behind > 0 ? <Text color="#e6b83e">{` ↓${snap.behind}`}</Text> : null}
+          {snap.ahead > 0 ? <Text color="#4fc3d9">{` push ${snap.ahead}`}</Text> : null}
+          {snap.behind > 0 ? <Text color="#e6b83e">{` pull ${snap.behind}`}</Text> : null}
           {snap.email || snap.plan ? <Text color={GRAY}> │ </Text> : null}
           {snap.email ? <Text color={GRAY}>👤 {snap.email}</Text> : null}
           {snap.plan ? <Text color={GRAY}> ✦ {snap.plan.toUpperCase()}</Text> : null}
@@ -1077,17 +1077,17 @@ test('새 계열의 이모지는 로봇이 아니고, 같은 이름이면 늘 �
   expect(a).not.toContain('🎻')
 })
 
-// 첫 줄의 git 표시: 브랜치 뒤에 변경 파일 수(*), 올릴 커밋(↑), 받을 커밋(↓)이 0이 아닐 때만 붙는다.
+// 첫 줄의 git 표시: 브랜치 뒤에 변경 파일 수(*), 올릴 커밋(push), 받을 커밋(pull)이 0이 아닐 때만 붙는다.
 for (const c of [
-  { name: '깨끗하고 서버와 같음', git: '## main...origin/main\n', has: ['🌿 main'], not: ['*', '↑', '↓'] },
+  { name: '깨끗하고 서버와 같음', git: '## main...origin/main\n', has: ['🌿 main'], not: ['*', 'push', 'pull'] },
   {
     name: '변경 3개, 올릴 커밋 1개',
     git: '## main...origin/main [ahead 1]\n M a.ts\n?? b.ts\n M c.ts\n',
-    has: ['🌿 main', '*3', '↑1'],
-    not: ['↓'],
+    has: ['🌿 main', '*3', 'push 1'],
+    not: ['pull'],
   },
-  { name: '올릴 1개, 받을 2개', git: '## main...origin/main [ahead 1, behind 2]\n', has: ['↑1', '↓2'], not: ['*'] },
-  { name: '서버 브랜치 없음', git: '## feat\n', has: ['🌿 feat'], not: ['*', '↑', '↓'] },
+  { name: '올릴 1개, 받을 2개', git: '## main...origin/main [ahead 1, behind 2]\n', has: ['push 1', 'pull 2'], not: ['*'] },
+  { name: '서버 브랜치 없음', git: '## feat\n', has: ['🌿 feat'], not: ['*', 'push', 'pull'] },
 ]) {
   test(`git 표시: ${c.name}`, async ($, on) => {
     stubEngine(on, { pct: 42, frame: 0, git: c.git })
@@ -1166,6 +1166,6 @@ Claude는 슬래시 명령을 직접 실행할 수 없으므로, 아래처럼 �
 - **계정 이메일 표시**: 첫 줄에 로그인한 계정의 이메일이 그대로 보입니다. 화면을 공유하거나 캡처할 때 주의해 주세요.
 - **밴드 폭**: 터미널 폭이 약 110칸보다 좁으면 각 줄이 줄바꿈되지 않고 오른쪽 끝이 `…`로 잘립니다. 첫 줄은 이메일·구독 종류, 게이지 줄은 초기화 시간과 경고, 맨 아래 줄은 경과 시간부터 가려집니다.
 - **구독이 아닌 세션**: 5시간·7일 한도 정보가 없으면 두 막대는 나오지 않고 Context만 표시됩니다.
-- **git 표시**: `git status --porcelain -b`로 읽습니다. 추적되지 않는 새 파일도 변경 파일 수(`*`)에 들어가지만, git은 추적되지 않는 폴더를 한 줄로 묶어 보여 주므로 폴더 하나는 안에 파일이 여럿이어도 1로 셉니다. git 저장소가 아니면 브랜치와 함께 모두 빠지고, 서버(upstream) 브랜치가 없으면 `↑`·`↓`는 나오지 않습니다. 분리 HEAD 상태에서는 브랜치 이름이 없어 변경 파일 수(`*`)만 폴더 이름 뒤에 나옵니다. 아주 큰 저장소에서 `git status`가 3초 제한을 넘기면 브랜치 이름을 포함해 이 표시가 모두 사라집니다.
+- **git 표시**: `git status --porcelain -b`로 읽습니다. 추적되지 않는 새 파일도 변경 파일 수(`*`)에 들어가지만, git은 추적되지 않는 폴더를 한 줄로 묶어 보여 주므로 폴더 하나는 안에 파일이 여럿이어도 1로 셉니다. git 저장소가 아니면 브랜치와 함께 모두 빠지고, 서버(upstream) 브랜치가 없으면 `push`·`pull`는 나오지 않습니다. 분리 HEAD 상태에서는 브랜치 이름이 없어 변경 파일 수(`*`)만 폴더 이름 뒤에 나옵니다. 아주 큰 저장소에서 `git status`가 3초 제한을 넘기면 브랜치 이름을 포함해 이 표시가 모두 사라집니다.
 - **한도 페이스 경고**: 5시간·7일 한도에서 "기간이 지난 비율"보다 사용률이 20%p 이상 앞서면 `⚠ 빠름`이 붙습니다(예: 5시간 중 2시간이 지났는데 60% 사용). 초기화 시각 정보가 없으면 표시하지 않습니다.
 - **낮은 압축 기준**: "⚠ 컴팩트 임박" 경고는 압축 기준보다 10%p 앞에서 뜹니다. 기준을 11% 이하로 두면 경고 시작점이 1%로 묶여서 Context 1%부터 경고가 계속 보입니다.
