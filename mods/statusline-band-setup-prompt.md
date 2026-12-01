@@ -256,7 +256,7 @@ const MACHINE_SCRIPT =
 // CPU 부하와 메모리 사용량(시스템 전체)을 PowerShell로 읽는다. 실패하면 이전 값을 유지한다.
 async function sampleMachine($: EngineInterface) {
   try {
-    const r = await $.process.run(['powershell', '-NoProfile', '-Command', MACHINE_SCRIPT], { timeoutMs: 8000 })
+    const r = await $.process.run(['powershell', '-NoProfile', '-Command', MACHINE_SCRIPT], { timeoutMs: 20_000 })
     if (r.exitCode !== 0) return
     const v = JSON.parse(r.stdout.trim()) as { cpu: number | null; total: number; free: number }
     const gb = (kb: number) => kb / 1024 / 1024
@@ -446,6 +446,13 @@ async function refreshHead($: EngineInterface) {
   await update($, snapAtom, s => (s === null ? s : { ...s, model, effort }))
 }
 
+async function prevGit($: EngineInterface) {
+  const prev = await read($, snapAtom)
+  return prev === null
+    ? { branch: '', dirty: 0, ahead: 0, behind: 0 }
+    : { branch: prev.branch, dirty: prev.dirty, ahead: prev.ahead, behind: prev.behind }
+}
+
 // withGit이 false면 git status를 실행하지 않고 이전 snap의 git 값을 그대로 쓴다(주기 갱신용).
 async function refresh($: EngineInterface, withGit = true) {
   const usage = await $.session.usage()
@@ -460,12 +467,13 @@ async function refresh($: EngineInterface, withGit = true) {
     try {
       const r = await $.process.run(['git', 'status', '--porcelain', '-b'], { cwd, timeoutMs: 3000 })
       if (r.exitCode === 0) git = parseGit(r.stdout)
+      else git = await prevGit($)
     } catch {
-      /* git 저장소가 아니거나 git이 없는 경우 */
+      // 시간 초과처럼 부하 때문에 실패했을 수 있어 이전 값을 유지한다. 첫 읽기였다면 비어 있다.
+      git = await prevGit($)
     }
   } else {
-    const prev = await read($, snapAtom)
-    if (prev !== null) git = { branch: prev.branch, dirty: prev.dirty, ahead: prev.ahead, behind: prev.behind }
+    git = await prevGit($)
   }
 
   const limits: Limit[] = usage.rateLimits.map(l => ({
@@ -493,6 +501,23 @@ async function refresh($: EngineInterface, withGit = true) {
   await update($, snapAtom, () => snap)
 }
 
+// 주기 작업이 아직 끝나지 않았으면 건너뛰고, 예외는 삼킨다. CPU·메모리가 부족해 한 번이 오래 걸릴 때
+// 같은 작업이 겹쳐 쌓이며 더 느려지는 것과, 예외 하나로 갱신이 멈추는 것을 막는다.
+function guarded(fn: () => Promise<void>): () => Promise<void> {
+  let running = false
+  return async () => {
+    if (running) return
+    running = true
+    try {
+      await fn()
+    } catch {
+      /* 다음 주기에 다시 시도한다 */
+    } finally {
+      running = false
+    }
+  }
+}
+
 export const register: Register = on => {
   let stopTimers: (() => void) | null = null
 
@@ -500,10 +525,10 @@ export const register: Register = on => {
     await refresh($)
     await sampleMachine($)
     stopTimers?.()
-    const machineTimer = $.clock.every(MACHINE_INTERVAL_MS, () => sampleMachine($))
-    const frameTimer = $.clock.every(FRAME_INTERVAL_MS, () => tickFrame($))
-    const headTimer = $.clock.every(HEAD_INTERVAL_MS, () => refreshHead($))
-    const refreshTimer = $.clock.every(REFRESH_INTERVAL_MS, () => refresh($, false))
+    const machineTimer = $.clock.every(MACHINE_INTERVAL_MS, guarded(() => sampleMachine($)))
+    const frameTimer = $.clock.every(FRAME_INTERVAL_MS, guarded(() => tickFrame($)))
+    const headTimer = $.clock.every(HEAD_INTERVAL_MS, guarded(() => refreshHead($)))
+    const refreshTimer = $.clock.every(REFRESH_INTERVAL_MS, guarded(() => refresh($, false)))
     stopTimers = () => {
       machineTimer.cancel()
       frameTimer.cancel()
@@ -732,7 +757,7 @@ const BAND = (isWorking: boolean, bodyColumns = 140) =>
 // 엔진 아래층을 흉내 낸다: 상태는 메모리에, 나머지 호출은 고정 값으로 답한다.
 function stubEngine(
   on: (...args: any[]) => void,
-  opts: { pct: number; frame: number; model?: string; compact?: string; git?: string; five?: number; seven?: number } = {
+  opts: { pct: number; frame: number; model?: string; compact?: string; git?: string; gitFail?: boolean; five?: number; seven?: number } = {
     pct: 42,
     frame: 0,
   },
@@ -773,7 +798,7 @@ function stubEngine(
   on('settings.read', () => ({ value: {} }))
   on('process.run', (_: unknown, e: any) => ({
     value: {
-      exitCode: 0,
+      exitCode: e.argv[0] === 'git' && opts.gitFail ? 128 : 0,
       stdout: e.argv[0] === 'git' ? (opts.git ?? '## main...origin/main\n') : '{"cpu":16,"total":16000000,"free":6000000}',
       stderr: '',
     },
@@ -1102,6 +1127,24 @@ for (const c of [
   })
 }
 
+// 부하로 git status가 실패해도(시간 초과, 비정상 종료) 브랜치와 올릴 커밋 표시가 사라지지 않고 이전 값을 유지한다.
+test('git status가 실패해도 이전 git 표시를 유지한다', async ($, on) => {
+  const opts = { pct: 42, frame: 0, git: '## main...origin/main [ahead 1]\n M a.ts\n', gitFail: false }
+  stubEngine(on, opts)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  opts.gitFail = true
+  await $.turn.complete({} as any)
+
+  const ui = await $.ui.mount(BAND(false))
+  const all = (await ui.findAll({ type: 'Text' })).map(t => t.text).join('|')
+
+  expect(all).toContain('🌿 main')
+  expect(all).toContain('push 1')
+  expect(all).toContain('*1')
+  await ui.unmount()
+})
+
 // 5시간 한도는 3시간 뒤 초기화(경과율 약 40%), 7일 한도는 4일 뒤 초기화(경과율 약 43%)로 고정되어 있다.
 // 사용률이 경과율보다 20%p 이상 앞서면 "빠름"을 알린다.
 for (const c of [
@@ -1146,7 +1189,7 @@ for (const c of [
 ## 단계 3. 검증
 
 1. `claude plugin validate <MOD_DIR>`를 실행해 주세요. 타입 오류(`error TS`)나 `skipped`가 없어야 합니다. README와 LICENSE가 없다는 항목 2건은 공유용 제출 규칙이라 무시해도 됩니다. 이 2건은 출력에 "refuses a submission"이라는 문장과 함께 나오지만 같은 이유이므로 함께 무시하세요.
-2. `claude plugin test <MOD_DIR>`를 실행해 주세요. 테스트 46건이 모두 통과해야 합니다.
+2. `claude plugin test <MOD_DIR>`를 실행해 주세요. 테스트 47건이 모두 통과해야 합니다.
 3. 실패가 있으면 코드를 임의로 고치지 말고 출력 전체를 보여 주세요.
 
 ## 단계 4. 현재 세션에 바로 적용
@@ -1166,6 +1209,7 @@ Claude는 슬래시 명령을 직접 실행할 수 없으므로, 아래처럼 �
 - **계정 이메일 표시**: 첫 줄에 로그인한 계정의 이메일이 그대로 보입니다. 화면을 공유하거나 캡처할 때 주의해 주세요.
 - **밴드 폭**: 터미널 폭이 약 110칸보다 좁으면 각 줄이 줄바꿈되지 않고 오른쪽 끝이 `…`로 잘립니다. 첫 줄은 이메일·구독 종류, 게이지 줄은 초기화 시간과 경고, 맨 아래 줄은 경과 시간부터 가려집니다.
 - **구독이 아닌 세션**: 5시간·7일 한도 정보가 없으면 두 막대는 나오지 않고 Context만 표시됩니다.
-- **git 표시**: `git status --porcelain -b`로 읽습니다. 추적되지 않는 새 파일도 변경 파일 수(`*`)에 들어가지만, git은 추적되지 않는 폴더를 한 줄로 묶어 보여 주므로 폴더 하나는 안에 파일이 여럿이어도 1로 셉니다. git 저장소가 아니면 브랜치와 함께 모두 빠지고, 서버(upstream) 브랜치가 없으면 `push`·`pull`은 나오지 않습니다. 분리 HEAD 상태에서는 브랜치 이름이 없어 변경 파일 수(`*`)만 폴더 이름 뒤에 나옵니다. 아주 큰 저장소에서 `git status`가 3초 제한을 넘기면 브랜치 이름을 포함해 이 표시가 모두 사라집니다.
+- **git 표시**: `git status --porcelain -b`로 읽습니다. 추적되지 않는 새 파일도 변경 파일 수(`*`)에 들어가지만, git은 추적되지 않는 폴더를 한 줄로 묶어 보여 주므로 폴더 하나는 안에 파일이 여럿이어도 1로 셉니다. git 저장소가 아니면 브랜치와 함께 모두 빠지고, 서버(upstream) 브랜치가 없으면 `push`·`pull`은 나오지 않습니다. 분리 HEAD 상태에서는 브랜치 이름이 없어 변경 파일 수(`*`)만 폴더 이름 뒤에 나옵니다. 아주 큰 저장소나 부하가 심할 때 `git status`가 3초 제한을 넘기거나 실패하면 직전에 읽은 표시를 그대로 유지합니다(세션 시작 직후 첫 읽기가 실패했다면 표시가 없습니다).
+- **부하가 심할 때**: CPU·RAM 측정은 10초마다 돌지만 앞의 측정이 끝나지 않았으면 건너뛰어, 측정이 겹쳐 쌓이며 더 느려지지 않습니다(측정 제한 시간은 20초). 주기 갱신에서 예외가 나도 삼키고 다음 주기에 다시 시도합니다.
 - **한도 페이스 경고**: 5시간·7일 한도에서 "기간이 지난 비율"보다 사용률이 20%p 이상 앞서면 `⚠ 빠름`이 붙습니다(예: 5시간 중 2시간이 지났는데 60% 사용). 초기화 시각 정보가 없으면 표시하지 않습니다.
 - **낮은 압축 기준**: "⚠ 컴팩트 임박" 경고는 압축 기준보다 10%p 앞에서 뜹니다. 기준을 11% 이하로 두면 경고 시작점이 1%로 묶여서 Context 1%부터 경고가 계속 보입니다.
