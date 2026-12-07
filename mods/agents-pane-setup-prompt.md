@@ -99,11 +99,8 @@ const TICK_MS = 200
 const POLL_EVERY_TICKS = 5 // 에이전트 목록은 1초마다 읽는다
 
 function formatTokens(n: number): string {
-  if (n >= 1_000_000) {
-    const m = n / 1_000_000
-    return Number.isInteger(m) ? `${m}M` : `${m.toFixed(1)}M`
-  }
-  return `${Math.round(n / 1000)}k`
+  if (n >= 999_500) return `${Math.round(n / 100_000) / 10}M`
+  return n < 1000 ? String(n) : `${Math.round(n / 1000)}k`
 }
 
 // 내부 모델 이름에서 계열과 버전을 읽는다. 계열(opus, sonnet 등) 목록을 따로 두지 않으므로
@@ -184,12 +181,16 @@ async function pollAgents($: EngineInterface) {
     if (a !== undefined) return toRow(a, r)
     return isActive(r.status) ? { ...r, status: 'completed', endTime: now } : r
   })
-  let cleared = board.cleared
+  // 비운 에이전트가 다시 실행되면 새 에이전트로 본다. 엔진 목록에서 빠진 id는 기억할 필요가 없다.
+  let cleared = board.cleared.filter(id => {
+    const a = byId.get(id)
+    return a !== undefined && !isActive(a.status)
+  })
   const known = new Set([...rows.map(r => r.id), ...cleared])
   const fresh = agents.filter(a => !known.has(a.id))
   // 이전 것이 하나라도 안 끝났으면 같은 목록에 합치고, 모두 끝난 뒤에 새로 시작하면 이전 목록을 비운다.
   if (fresh.length > 0 && !rows.some(r => isActive(r.status))) {
-    cleared = [...cleared, ...rows.map(r => r.id)].slice(-200)
+    cleared = [...cleared, ...rows.map(r => r.id)]
     rows = []
     paneDismissed = false
   }
@@ -483,6 +484,43 @@ test('안 끝난 것이 있으면 새 에이전트를 합치고, 모두 끝난 �
   await ui.unmount()
 })
 
+test('비운 에이전트는 많아도 되살아나지 않고, 다시 실행되면 보여 준다', async ($, on) => {
+  const box = stubAgents(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const old = Array.from({ length: 201 }, (_, i) => agent(`old${i}`, 'completed'))
+  box.list = old
+  await box.clock.advance(1000)
+  box.list = [...old, agent('new', 'running')]
+  await box.clock.advance(2000)
+
+  const ui = await $.ui.mount(PANE_PROPS)
+  expect(await textsOf(ui)).toContain('실행 1 · 완료 0 · 실패 0')
+
+  box.list = [agent('old0', 'running'), ...old.slice(1), agent('new', 'running')]
+  await ui.unmount()
+  await box.clock.advance(1000)
+  const again = await $.ui.mount(PANE_PROPS)
+  const all = await textsOf(again)
+  expect(all).toContain('작업 old0')
+  expect(all).toContain('실행 2 · 완료 0 · 실패 0')
+  await again.unmount()
+})
+
+test('토큰은 1000 미만은 그대로, 100만에 가까우면 M으로 표시한다', async ($, on) => {
+  const box = stubAgents(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  box.list = [agent('a', 'running', { tokenCount: 320 }), agent('b', 'running', { tokenCount: 999_700 })]
+  await box.clock.advance(1000)
+
+  const ui = await $.ui.mount(PANE_PROPS)
+  const all = await textsOf(ui)
+  expect(all).toContain('▁▅█ 320')
+  expect(all).toContain('▁▅█ 1M')
+  await ui.unmount()
+})
+
 test('끝난 에이전트는 최근 5개만 펼치고 나머지는 개수로 접는다', async ($, on) => {
   const box = stubAgents(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
@@ -538,7 +576,7 @@ test('모두 끝난 뒤 사용자가 새 질문을 보낼 때만 패널을 닫�
 ## 단계 2. 검증
 
 1. `claude plugin validate <MOD_DIR>`를 실행해 주세요. 타입 오류(`error TS`)나 `skipped`가 없어야 합니다. README와 LICENSE가 없다는 항목은 공유용 제출 규칙이라 무시해도 됩니다.
-2. `claude plugin test <MOD_DIR>`를 실행해 주세요. 테스트 5건이 모두 통과해야 합니다.
+2. `claude plugin test <MOD_DIR>`를 실행해 주세요. 테스트 7건이 모두 통과해야 합니다.
 3. 실패가 있으면 코드를 임의로 고치지 말고 출력 전체를 보여 주세요.
 
 ## 단계 3. 현재 세션에 바로 적용
