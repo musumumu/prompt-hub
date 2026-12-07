@@ -279,9 +279,14 @@ const GRADIENT = [
 const TRACK = '#373a48'
 const GRAY = '#8a8f9c'
 const WIDTH = 8
-const EIGHTHS = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉']
 
 const hex = (n: number) => Math.round(n).toString(16).padStart(2, '0')
+
+// 두 색을 k(0~1) 비율로 섞는다. k=1이면 a, 0이면 b.
+function mix(a: string, b: string, k: number): string {
+  const ch = (c: string, i: number) => parseInt(c.slice(1 + i * 2, 3 + i * 2), 16)
+  return `#${[0, 1, 2].map(i => hex(ch(a, i) * k + ch(b, i) * (1 - k))).join('')}`
+}
 
 function gradient(t: number): string {
   const x = Math.max(0, Math.min(1, t))
@@ -382,7 +387,8 @@ async function loadAccount($: EngineInterface) {
   const cfg = await readJson($, `${home}/.claude.json`)
   account = {
     email: cfg?.oauthAccount?.emailAddress ?? null,
-    plan: cred?.claudeAiOauth?.subscriptionType ?? null,
+    // 업그레이드 뒤에도 credentials의 subscriptionType은 예전 값으로 남을 수 있어, 계정 정보를 먼저 본다.
+    plan: cfg?.oauthAccount?.organizationType?.replace(/^claude_/, '') ?? cred?.claudeAiOauth?.subscriptionType ?? null,
   }
   return account
 }
@@ -591,8 +597,11 @@ export const register: Register = on => {
       for (let i = 0; i < filled; i++) {
         cells.push(<Text key={`f${i}`} color={at(2 * i)} backgroundColor={at(2 * i + 1)}>▌</Text>)
       }
+      // 부분 블록 글자(▏▎▍…)는 데스크탑 앱 글꼴에서 칸 높이를 다 채우지 못해 작은 사각형으로 보인다.
+      // 끝 칸도 글자색과 배경색을 같게 칠해 꽉 채우고, 채운 비율만큼 막대 색과 바탕 색을 섞어 나타낸다.
       if (hasPartial) {
-        cells.push(<Text key="p" color={at(2 * filled)}>{EIGHTHS[eighth]}</Text>)
+        const c = mix(at(2 * filled), TRACK, eighth / 8)
+        cells.push(<Text key="p" color={c} backgroundColor={c}>█</Text>)
       }
       if (empty > 0) cells.push(<Text key="e" color={TRACK}>{'░'.repeat(empty)}</Text>)
       return cells
@@ -911,7 +920,7 @@ test('게이지는 한 줄에 하나씩, 라벨 칸이 맞고 CPU·RAM·비용·
   const barStart = (prefix: string) => {
     const t = texts.find(x => x.startsWith(prefix))!
     const label = [...t.slice(t.indexOf(' ') + 1)]
-    const i = label.findIndex(ch => ch === '▌' || ch === '░')
+    const i = label.findIndex(ch => ch === '▌' || ch === '█' || ch === '░')
     return label.slice(0, i).reduce((n, ch) => n + (ch.charCodeAt(0) > 0x2e7f ? 2 : 1), 0)
   }
   const starts = ['🧠 Context', '⏰ 5h 한도', '📅 7d 한도'].map(barStart)
