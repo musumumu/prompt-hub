@@ -63,7 +63,7 @@ export type AgentRow = {
   tokenSamples: number[]
 }
 
-// cleared는 목록에서 비운 에이전트 id다. 엔진이 계속 돌려주어도 다시 넣지 않는다.
+// cleared는 목록에서 비운 에이전트 id다. 다시 실행되기 전에는 엔진이 돌려주어도 넣지 않는다.
 export type AgentBoard = { rows: AgentRow[]; cleared: string[]; at: number; paneShown: boolean }
 
 declare module 'claude-code' {
@@ -181,11 +181,8 @@ async function pollAgents($: EngineInterface) {
     if (a !== undefined) return toRow(a, r)
     return isActive(r.status) ? { ...r, status: 'completed', endTime: now } : r
   })
-  // 비운 에이전트가 다시 실행되면 새 에이전트로 본다. 엔진 목록에서 빠진 id는 기억할 필요가 없다.
-  let cleared = board.cleared.filter(id => {
-    const a = byId.get(id)
-    return a !== undefined && !isActive(a.status)
-  })
+  // 비운 에이전트가 다시 실행되면 새 에이전트로 본다.
+  let cleared = board.cleared.filter(id => !isActive(byId.get(id)?.status ?? ''))
   const known = new Set([...rows.map(r => r.id), ...cleared])
   const fresh = agents.filter(a => !known.has(a.id))
   // 이전 것이 하나라도 안 끝났으면 같은 목록에 합치고, 모두 끝난 뒤에 새로 시작하면 이전 목록을 비운다.
@@ -493,6 +490,11 @@ test('비운 에이전트는 많아도 되살아나지 않고, 다시 실행되�
   await box.clock.advance(1000)
   box.list = [...old, agent('new', 'running')]
   await box.clock.advance(2000)
+  // 엔진이 한 번 일부만 돌려주었다가 다시 전부 돌려주어도 비운 것은 그대로다.
+  box.list = [agent('new', 'running')]
+  await box.clock.advance(1000)
+  box.list = [...old, agent('new', 'running')]
+  await box.clock.advance(1000)
 
   const ui = await $.ui.mount(PANE_PROPS)
   expect(await textsOf(ui)).toContain('실행 1 · 완료 0 · 실패 0')
