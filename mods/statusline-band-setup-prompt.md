@@ -11,7 +11,7 @@
 입력창 위 밴드(`AbovePrompt`)에 상태 표시줄을 그리는 mod입니다. 표시 내용은 다음과 같습니다.
 
 - 첫 줄: 모델 이모지와 모델명(예: Sonnet 5.5), effort, 폴더, git 브랜치(변경 파일 수 `*3`, 올릴 커밋 `push 1`, 받을 커밋 `pull 2`는 0이 아닐 때만), 그리고 흐리게 계정 이메일과 구독 종류
-- 둘째~넷째 줄: Context(자동 압축을 설정했다면 압축 기준 %도 함께, "⚠ 컴팩트 임박" 경고는 압축 기준보다 10%p 앞에서, 설정이 없으면 90%부터), 5시간 한도, 7일 한도(사용률이 기간 경과율보다 20%p 이상 앞서면 "⚠ 빠름")를 한 줄에 하나씩, 라벨·막대·%·부가 정보가 세로로 맞게 표시(막대 색이 반 칸 단위로 부드럽게 이어지고, % 숫자는 90% 이상이면 빨강)
+- 둘째~넷째 줄: Context(자동 압축을 설정했다면 압축 기준 %도 함께, "⚠ 컴팩트 임박" 경고는 압축 기준보다 10%p 앞에서, 설정이 없으면 90%부터), 5시간 한도, 7일 한도(사용률이 기간 경과율보다 20%p 이상 앞서면 "⚠ 빠름")를 한 줄에 하나씩, 라벨·막대·%·부가 정보가 세로로 맞게 표시(막대는 테두리와 같은 얇은 선으로 끊기지 않게 이어지고, 채운 부분은 그라데이션 색, 남은 부분은 회색, % 숫자는 90% 이상이면 빨강)
 - 테두리: 평소에는 파란색, 작업 중(서브에이전트가 일하는 동안 포함)에는 파랑과 보라가 시계 방향으로 흐르며, 응답이 끝난 뒤 3초 동안 유지
 - 마지막 줄: CPU·RAM 막대(10초마다 갱신), 비용, 세션 경과 시간
 - 한도 %와 초기화까지 남은 시간은 프롬프트를 주고받지 않아도 30초마다 갱신
@@ -276,17 +276,11 @@ const GRADIENT = [
   { t: 0.5, r: 227, g: 197, b: 107 },
   { t: 1, r: 232, g: 130, b: 111 },
 ]
-const TRACK = '#373a48'
+const TRACK = '#4a4e5e'
 const GRAY = '#8a8f9c'
 const WIDTH = 8
 
 const hex = (n: number) => Math.round(n).toString(16).padStart(2, '0')
-
-// 두 색을 k(0~1) 비율로 섞는다. k=1이면 a, 0이면 b.
-function mix(a: string, b: string, k: number): string {
-  const ch = (c: string, i: number) => parseInt(c.slice(1 + i * 2, 3 + i * 2), 16)
-  return `#${[0, 1, 2].map(i => hex(ch(a, i) * k + ch(b, i) * (1 - k))).join('')}`
-}
 
 function gradient(t: number): string {
   const x = Math.max(0, Math.min(1, t))
@@ -584,26 +578,15 @@ export const register: Register = on => {
 
     const bar = (pct: number, width = WIDTH) => {
       const p = Math.max(0, Math.min(100, pct))
-      // 8분의 1칸 단위로 먼저 반올림해야 7.96칸 같은 값이 한 칸을 잃지 않는다.
-      const totalEighths = Math.round((p * width * 8) / 100)
-      const filled = Math.floor(totalEighths / 8)
-      const eighth = totalEighths % 8
-      const hasPartial = eighth > 0
-      const empty = width - filled - (hasPartial ? 1 : 0)
+      // 막대 전체를 테두리와 같은 얇은 선(─)으로 그려 칸 사이가 끊기지 않게 한다. 블록 글자와 배경색은
+      // 데스크탑 앱 글꼴에서 칸 높이가 어긋나고 위아래 줄 막대가 붙어 보여 쓰지 않는다.
+      // 글자 하나에는 한 색만 칠할 수 있어 칸 단위로 반올림하고, 0보다 크면 적어도 한 칸은 칠한다.
+      const filled = p > 0 ? Math.max(1, Math.round((p * width) / 100)) : 0
       const cells = []
-      // 채운 칸마다 '▌'의 글자색(왼쪽 반 칸)과 배경색(오른쪽 반 칸)을 따로 칠해, 8칸 막대에서도
-      // 색이 16단계로 이어지게 한다. 색 경계가 뚜렷하게 끊겨 보이지 않는다.
-      const at = (k: number) => gradient((k + 0.5) / (2 * width))
       for (let i = 0; i < filled; i++) {
-        cells.push(<Text key={`f${i}`} color={at(2 * i)} backgroundColor={at(2 * i + 1)}>▌</Text>)
+        cells.push(<Text key={`f${i}`} color={gradient((i + 0.5) / width)}>─</Text>)
       }
-      // 부분 블록 글자(▏▎▍…)는 데스크탑 앱 글꼴에서 칸 높이를 다 채우지 못해 작은 사각형으로 보인다.
-      // 끝 칸도 글자색과 배경색을 같게 칠해 꽉 채우고, 채운 비율만큼 막대 색과 바탕 색을 섞어 나타낸다.
-      if (hasPartial) {
-        const c = mix(at(2 * filled), TRACK, eighth / 8)
-        cells.push(<Text key="p" color={c} backgroundColor={c}>█</Text>)
-      }
-      if (empty > 0) cells.push(<Text key="e" color={TRACK}>{'░'.repeat(empty)}</Text>)
+      if (filled < width) cells.push(<Text key="e" color={TRACK}>{'─'.repeat(width - filled)}</Text>)
       return cells
     }
 
@@ -920,7 +903,7 @@ test('게이지는 한 줄에 하나씩, 라벨 칸이 맞고 CPU·RAM·비용·
   const barStart = (prefix: string) => {
     const t = texts.find(x => x.startsWith(prefix))!
     const label = [...t.slice(t.indexOf(' ') + 1)]
-    const i = label.findIndex(ch => ch === '▌' || ch === '█' || ch === '░')
+    const i = label.findIndex(ch => ch === '─')
     return label.slice(0, i).reduce((n, ch) => n + (ch.charCodeAt(0) > 0x2e7f ? 2 : 1), 0)
   }
   const starts = ['🧠 Context', '⏰ 5h 한도', '📅 7d 한도'].map(barStart)
@@ -967,6 +950,17 @@ test('모든 막대는 어떤 백분율에서도 8칸이다', async ($, on) => {
   }
 })
 
+// 위·아래 테두리 조각만 고른다. 막대도 같은 '─' 글자를 쓰므로, 모서리에서 모서리까지 이어진 조각만 테두리로 본다.
+async function borderEdges(ui: any) {
+  const edges = ((await ui.findAll({ type: 'Text', text: /^[╭╮╰╯─]+$/ })) as any[]).filter(e => e.props?.color)
+  const side = (open: string, close: string) => {
+    const i = edges.findIndex(e => e.text.startsWith(open))
+    const j = edges.findIndex((e, k) => k >= i && e.text.endsWith(close))
+    return i < 0 || j < 0 ? [] : edges.slice(i, j + 1)
+  }
+  return [...side('╭', '╮'), ...side('╰', '╯')]
+}
+
 // 처리 중 밴드를 주어진 프레임으로 그려, 테두리 각 변의 칸별 빨강 채널 값을 읽는다.
 // 기본 파랑은 0x5b, 빛줄기가 보라에 가까울수록 값이 커진다.
 const BASE_RED = 0x5b
@@ -983,7 +977,7 @@ async function borderCells($: any, on: any, frames: number[], width = 140) {
     opts.frame = frame
     const ui = await $.ui.mount(BAND(true, width))
     // 변 전체를 감싸는 바깥 Text는 색이 없으므로 빼고, 색이 있는 조각만 읽는다.
-    const edges = ((await ui.findAll({ type: 'Text', text: /^[╭╮╰╯─]+$/ })) as any[]).filter(e => e.props?.color)
+    const edges = await borderEdges(ui)
     const cells: number[] = []
     for (const e of edges) for (const _ of e.text) cells.push(red(e.props?.color))
     const bars = ((await ui.findAll({ type: 'Text', text: /^│$/ })) as any[]).map(e => red(e.props?.color))
@@ -1040,29 +1034,34 @@ test('응답이 끝나도 유지 시간 동안은 도는 테두리가 남는다'
   const texts = (await ui.findAll({ type: 'Text' })).map(e => e.text).join('|')
   expect(texts).not.toContain('🧭 메인')
   expect(texts).toContain('╭')
-  const edges = ((await ui.findAll({ type: 'Text', text: /^[╭╮╰╯─]+$/ })) as any[]).filter(e => e.props?.color)
+  const edges = await borderEdges(ui)
+  expect(edges.length).toBeGreaterThan(0)
   expect(edges.some(e => String(e.props.color) !== '#5b9bf0')).toBe(true)
   await ui.unmount()
 })
 
-test('가득 찬 막대의 색은 반 칸 단위로 부드럽게 이어진다', async ($, on) => {
-  const opts = { pct: 100, frame: 0 }
-  stubEngine(on, opts)
+test('가득 찬 막대는 칸마다 다른 그라데이션 색의 얇은 선이고 배경색이 없다', async ($, on) => {
+  stubEngine(on, { pct: 100, frame: 0 })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
 
   const ui = await $.ui.mount(BAND(false))
+  // 테두리 조각은 여러 글자이거나 모서리를 품으므로, 한 글자짜리 '─'는 막대의 칠한 칸뿐이다.
   // 화면 순서상 첫 막대가 Context이고 8칸이 모두 채워져 있다.
-  const cells = ((await ui.findAll({ type: 'Text', text: /^▌$/ })) as any[]).slice(0, 8)
+  const cells = ((await ui.findAll({ type: 'Text', text: /^─$/ })) as any[]).slice(0, 8)
   expect(cells.length).toBe(8)
+  expect(new Set(cells.map(c => String(c.props.color))).size).toBe(8)
+  expect(cells.every(c => c.props.backgroundColor === undefined)).toBe(true)
+  await ui.unmount()
+})
 
-  const rgb = (c: string) => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16))
-  const samples = cells.flatMap(c => [rgb(String(c.props.color)), rgb(String(c.props.backgroundColor))])
-  let worst = 0
-  for (let i = 1; i < samples.length; i++) {
-    for (let ch = 0; ch < 3; ch++) worst = Math.max(worst, Math.abs(samples[i]![ch]! - samples[i - 1]![ch]!))
-  }
-  // 한 칸을 한 색으로 칠하던 때는 이웃 단계의 차이가 50을 넘었다.
-  expect(worst).toBeLessThan(30)
+test('일부만 찬 막대는 칠한 칸 뒤에 회색 선이 이어진다', async ($, on) => {
+  stubEngine(on, { pct: 21, frame: 0 })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount(BAND(false))
+  // 21%는 8칸 중 1.68칸이라 2칸을 칠하고 나머지 6칸은 회색으로 남긴다.
+  const rest = ((await ui.findAll({ type: 'Text', text: /^─{6}$/ })) as any[]).filter(e => e.props?.color === '#4a4e5e')
+  expect(rest.length).toBeGreaterThan(0)
   await ui.unmount()
 })
 
